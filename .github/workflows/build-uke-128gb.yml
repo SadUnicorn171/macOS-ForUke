@@ -1,0 +1,128 @@
+name: build-uke-128gb-images
+
+# One run for the 128 GB uke unit (zz324):
+#  - same checkouts and tool chain as package.yml (pinned UniXNU 1b9e53a2, SoC 98618c19, uefi-uke main)
+#  - passes the freshly built 80 GiB macOS Data seed (release asset uke128-inputs/data.dbr) as
+#    --data-ramdisk, which CONFIG_XNU_OWNER_DATA_MOUNT requires
+#  - rebuilds vendor_boot_a from the unit's own stock vendor_boot_a.img backup with payload.img as ramdisk
+#  - uploads boot.img, payload.img, kernel.macho, manifest and vendor_boot.img
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uke128-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: 1b9e53a2e38b80a716c920d438b28b8d55bfe2cc
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+          path: UniXNU-sm7675-common
+
+      - name: Check out the device firmware
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/uefi-uke
+          path: uefi-uke
+          submodules: recursive
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
+          {
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+
+      - name: layout
+        working-directory: device
+        run: |
+          ok=1
+          for path in ../UniXNU/unixnu ../UniXNU/scripts/unixnu/cli.py \
+                      ../UniXNU-sm7675-common/soc.toml \
+                      ../uefi-uke/Resources/Configs/uke.toml \
+                      ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \
+                      ../uefi-uke/Resources/Scripts/mkbootimg.py; do
+            [ -e "$path" ] || { echo "missing checkout path: $path"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: platform seed
+        env:
+          seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo 'Set the repository secret UNIXNU_UNIQUE_CHIP_ID: the platform seed of the device, 8 hex digits.' >&2
+            exit 1
+          fi
+
+      - name: fetch build inputs (80 GiB Data seed + stock vendor_boot_a)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p inputs
+          gh release download uke128-inputs -R "$GITHUB_REPOSITORY" -D inputs --clobber
+          ls -l inputs
+          shasum -a 256 inputs/data.dbr inputs/vendor_boot_a.img
+
+      - name: package with 80 GiB Data seed
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          scripts/package.sh --os macos-27.3-uke --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/inputs/data.dbr"
+
+      - name: vendor_boot from stock vendor_boot_a + payload ramdisk
+        run: |
+          set -euo pipefail
+          PAYLOAD=$(ls UniXNU/out/uke/*/*/payload/payload.img | head -1)
+          echo "payload: $PAYLOAD ($(stat -f%z "$PAYLOAD") bytes)"
+          mkdir -p out
+          python3 UniXNU/unixnu vendor_boot -D device \
+            --stock "$GITHUB_WORKSPACE/inputs/vendor_boot_a.img" \
+            --ramdisk "$PAYLOAD" \
+            -o "$GITHUB_WORKSPACE/out/vendor_boot.img"
+          ls -l out
+
+      - name: images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-uke128
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/out/uke/*/*/boot/boot.img
+            UniXNU/out/uke/*/*/payload/payload.img
+            UniXNU/out/uke/*/*/kernel/kernel.macho
+            UniXNU/out/uke/*/*/package.manifest.json
+            out/vendor_boot.img
