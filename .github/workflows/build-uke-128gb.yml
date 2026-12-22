@@ -1,7 +1,10 @@
 name: build-uke-128gb-images
 
 # One run for the 128 GB uke unit (zz324):
-#  - same checkouts and tool chain as package.yml (pinned UniXNU 1b9e53a2, SoC 98618c19, uefi-uke main)
+#  - same checkouts and tool chain as the author's build-kernel-min.yml (UniXNU@macos, SoC feeds pin, uefi-uke main)
+#  - replicates build-kernel-min.yml's two-pass kernel flow first: Pass 1 builds bootstrap_defconfig to get the
+#    candidate kernel, which is staged as the XNU symbol checkpoint (build/xnu/checkpoints/native-4k-user-abi)
+#    and the prelink candidates; without it the LTO archive builders cannot read XNU symbol names on a fresh tree
 #  - passes the freshly built 80 GiB macOS Data seed (release asset uke128-inputs/data.dbr) as
 #    --data-ramdisk, which CONFIG_XNU_OWNER_DATA_MOUNT requires
 #  - rebuilds vendor_boot_a from the unit's own stock vendor_boot_a.img backup with payload.img as ramdisk
@@ -93,6 +96,66 @@ jobs:
           gh release download uke128-inputs -R "$GITHUB_REPOSITORY" -D inputs --clobber
           ls -l inputs
           shasum -a 256 inputs/data.dbr inputs/vendor_boot_a.img
+
+      # Newer runner clang rejects warning names the archive recipes pass with -Werror (unknown
+      # -Wno-... is an error there). Same shim as build-kernel-min.yml, applied to every recipe that
+      # carries the anchor; runner-workspace only, no repository change.
+      - name: tolerate newer clang warning names in the archive recipes
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          roots = ['UniXNU/scripts', 'device/scripts']
+          for root in roots:
+              for p in sorted(pathlib.Path(root).glob('*.py')):
+                  s = p.read_text()
+                  if "'-Wno-unused-parameter'" in s and '-Wno-unknown-warning-option' not in s:
+                      p.write_text(s.replace("'-Wno-unused-parameter'", "'-Wno-unused-parameter', '-Wno-unknown-warning-option'"))
+                      print('patched:', p)
+          p = pathlib.Path('UniXNU/scripts/build-arm-driver.py')
+          if p.is_file():
+              s = p.read_text()
+              if "kits/uke" not in s and "'-I', str(ROOT / 'kits/sheng')" in s:
+                  p.write_text(s.replace("'-I', str(ROOT / 'kits/sheng')", "'-I', str(ROOT / 'kits/uke'), '-I', str(ROOT / 'kits/sheng')", 1))
+                  print('patched kits/uke include:', p)
+          PY
+
+      # Pass 1 of build-kernel-min.yml: bootstrap_defconfig links a 4 KiB XNU with none of this
+      # tree's archives. Its kernel.macho is the symbol checkpoint scripts/xnu_symbols.py prefers
+      # (the target config is LTO: XNU writes ltolink/nonltolink.filelist, not link.filelist).
+      - name: Pass 1 - bootstrap kernel (compile records + prelink candidate)
+        working-directory: UniXNU
+        env:
+          MAKEFLAGS: -k
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig bootstrap_defconfig -D ../device
+          ./unixnu build kernel --skip-prelink -D ../device
+          BS=$(./unixnu status --json -D ../device | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          echo "UKE_BS_DIR=$BS" >> "$GITHUB_ENV"
+          echo "bootstrap output: $BS"
+          ls -l "$BS/kernel"
+          test -f "$BS/kernel/kernel.macho"
+          test -f "$BS/kernel/kernel.json"
+
+      - name: Stage the bootstrap kernel as checkpoint and prelink candidate
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig uke-macos_defconfig -D ../device
+          ./unixnu tree -D ../device
+          OUT=$(./unixnu status --json -D ../device | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          echo "target output: $OUT"
+          for dir in "$OUT/tree/build/xnu-prelink" "$OUT/tree/build/native-prelink"; do
+            mkdir -p "$dir"
+            for name in native-owner-mobile-graphics-candidate native-owner-ufs-cpu-desktop-v9-hid-init-candidate; do
+              cp "$UKE_BS_DIR/kernel/kernel.macho" "$dir/$name.macho"
+              cp "$UKE_BS_DIR/kernel/kernel.json"  "$dir/$name.json"
+            done
+          done
+          mkdir -p "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi"
+          cp "$UKE_BS_DIR/kernel/kernel.macho" "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/kernel.macho"
+          ls -l "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/"
 
       - name: package with 80 GiB Data seed
         working-directory: device
