@@ -291,6 +291,30 @@ jobs:
           mkdir -p "$OUT/tree/build/uke"
           cp ../device/firmware/files/Resources/DTBs/uke.dtb "$OUT/tree/build/uke/uke.dtb"
           ls -l "$OUT/tree/build/uke/uke.dtb"
+      # unixnu release takes the boot image DTB from [bootimg] dtb in board.toml
+      # (relative to the assembled tree) and ignores a --dtb argument; the board
+      # only declares [bootimg.image] and [[bootimg.dtb_node]], so pack stopped at
+      # "device tree (--dtb) not found: None". Declare the DTB staged above.
+      - name: declare the staged uke DTB as the boot image device tree
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('board.toml')
+          s = p.read_text()
+          bootimg = s.split('\n[bootimg]\n', 1)
+          if len(bootimg) == 2 and any(line.split('=', 1)[0].strip() == 'dtb' for line in bootimg[1].split('\n[', 1)[0].splitlines()):
+              print('board.toml: [bootimg] dtb already declared')
+          else:
+              anchor = '[bootimg.image]\n'
+              if anchor not in s:
+                  raise SystemExit('board.toml: [bootimg.image] anchor not found')
+              if len(bootimg) == 2:
+                  raise SystemExit('board.toml: [bootimg] exists without dtb; refusing to insert a duplicate table')
+              s = s.replace(anchor, '[bootimg]\ndtb = "build/uke/uke.dtb"\n\n' + anchor, 1)
+              p.write_text(s)
+              print('board.toml: [bootimg] dtb = build/uke/uke.dtb')
+          PY
       - name: package with 80 GiB Data seed
         working-directory: device
         env:
