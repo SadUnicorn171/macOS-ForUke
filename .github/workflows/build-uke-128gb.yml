@@ -246,6 +246,18 @@ jobs:
           cp "$UKE_BS_DIR/kernel/kernel.macho" "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/kernel.macho"
           ls -l "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/"
 
+      # check-uke.py (firmware preflight) reads the stock vendor_boot DTB at build/uke/uke.dtb
+      # under the assembled tree and writes build/uke/check.json next to it. The compiled
+      # device-tree/hardware.dtb is a different file; stage the stock DTB carried in the
+      # device repository's firmware/files/Resources/DTBs/uke.dtb.
+      - name: stage the stock uke DTB for the firmware preflight
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          OUT=$(./unixnu status --json -D ../device | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          mkdir -p "$OUT/tree/build/uke"
+          cp ../device/firmware/files/Resources/DTBs/uke.dtb "$OUT/tree/build/uke/uke.dtb"
+          ls -l "$OUT/tree/build/uke/uke.dtb"
       - name: package with 80 GiB Data seed
         working-directory: device
         env:
