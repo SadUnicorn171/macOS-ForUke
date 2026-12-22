@@ -56,6 +56,39 @@ jobs:
           path: uefi-uke
           submodules: recursive
 
+      # Verified on hardware (docs/BRINGUP-MACOS27-UKE-20261219.md §1.1):
+      # with UKE_VENDOR_HW=0 the build must not reference the untracked stock
+      # RawFiles/SecParti.cfg, and PlatformPeiLibNull avoids the OS3 XBL
+      # EFI_KERNEL_PROTOCOL SEC exception. Upstream PR: TongHuaQWQ/uefi-uke#7.
+      - name: apply verified uke UEFI fixes (gate SecParti.cfg, PlatformPeiLibNull)
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          raw = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/Include/RAW.inc')
+          s = raw.read_text()
+          if '!if $(UKE_VENDOR_HW) == 1' not in s:
+              block = '  FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {\n    SECTION UI = "SecParti.cfg"\n    SECTION RAW = Binaries/uke/RawFiles/SecParti.cfg\n  }'
+              if block not in s:
+                  raise SystemExit('RAW.inc: SecParti block not found')
+              s = s.replace(block, '!if $(UKE_VENDOR_HW) == 1\n' + block + '\n!endif', 1)
+              raw.write_text(s)
+              print('patched RAW.inc: gated SecParti.cfg behind UKE_VENDOR_HW')
+          else:
+              print('RAW.inc: SecParti gate already present')
+          dsc = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc')
+          d = dsc.read_text()
+          override = 'PlatformPeiLib|SiliciumNullPkg/Library/PlatformPeiLibNull/PlatformPeiLibNull.inf'
+          if override not in d:
+              anchor = '  MemoryMapLib|ukePkg/Library/MemoryMapLib/MemoryMapLib.inf\n'
+              if anchor not in d:
+                  raise SystemExit('uke.dsc: MemoryMapLib anchor not found')
+              d = d.replace(anchor, anchor + '  ' + override + '\n', 1)
+              dsc.write_text(d)
+              print('patched uke.dsc: PlatformPeiLib -> PlatformPeiLibNull')
+          else:
+              print('uke.dsc: PlatformPeiLibNull already present')
+          PY
+
       - name: tools
         run: |
           brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
