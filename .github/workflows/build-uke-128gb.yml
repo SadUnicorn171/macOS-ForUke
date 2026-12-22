@@ -170,6 +170,44 @@ jobs:
           python3 device/drivers/Ath12kWifi/tools/fetch-sources.py
           python3 device/drivers/QcomIris/tools/fetch-sources.py
 
+      # build-qca-bluetooth.py replays the XNU compile records verbatim. With the LTO config the
+      # records carry -flto (and -DBUILT_LTO=1) plus -MJ <record>.json, unlike the other archive
+      # recipes which strip the bitcode flags first (native_arguments / BITCODE_FLAGS in
+      # build-qcom-dwc3.py). Drop those flags here so the archive stays native. Also raise the
+      # failed-archive log tail from 30 to 400 lines: unixnu only printed the trailing warnings
+      # of archive-27, hiding the actual clang errors above them.
+      - name: keep the qca-bluetooth archive native (drop LTO record flags) and widen failed-archive log tail
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('device/scripts/build-qca-bluetooth.py')
+          s = p.read_text()
+          old = ("        if arg in ('-o', '-MF', '-MT', '-MQ', '-c', '-x') or arg.startswith('-Wp,-MMD,'):\n"
+                 "            if arg in ('-o', '-MF', '-MT', '-MQ', '-x'):\n"
+                 "                i += 2\n"
+                 "            else:\n"
+                 "                i += 1\n"
+                 "            continue\n")
+          bitcode = ("        if arg in ('-flto', '-fno-lto', '-emit-llvm', '-fembed-bitcode') or arg.startswith(('-flto=', '-fembed-bitcode')):\n"
+                     "            i += 1\n"
+                     "            continue\n")
+          new = bitcode + old.replace("'-o', '-MF', '-MT', '-MQ', '-c', '-x'", "'-o', '-MF', '-MT', '-MQ', '-MJ', '-c', '-x'").replace("'-o', '-MF', '-MT', '-MQ', '-x'", "'-o', '-MF', '-MT', '-MQ', '-MJ', '-x'")
+          if new in s:
+              print('build-qca-bluetooth.py: already patched')
+          elif old in s:
+              p.write_text(s.replace(old, new, 1))
+              print('build-qca-bluetooth.py: bitcode flags filtered')
+          else:
+              print('build-qca-bluetooth.py: compile_unit pattern NOT FOUND')
+          u = pathlib.Path('UniXNU/scripts/unixnu/util.py')
+          t = u.read_text()
+          if 'splitlines()[-30:]' in t:
+              u.write_text(t.replace('splitlines()[-30:]', 'splitlines()[-400:]'))
+              print('unixnu util.py: failure tail widened to 400 lines')
+          else:
+              print('unixnu util.py: tail pattern', 'already patched' if '[-400:]' in t else 'NOT FOUND')
+          PY
+
       # Pass 1 of build-kernel-min.yml: bootstrap_defconfig links a 4 KiB XNU with none of this
       # tree's archives. Its kernel.macho is the symbol checkpoint scripts/xnu_symbols.py prefers
       # (the target config is LTO: XNU writes ltolink/nonltolink.filelist, not link.filelist).
