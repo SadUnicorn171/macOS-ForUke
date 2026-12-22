@@ -119,6 +119,33 @@ jobs:
                   print('patched kits/uke include:', p)
           PY
 
+      # Every driver module is a symlink in the build tree (tree/drivers/Adreno740 ->
+      # device/drivers/Adreno740). NativeAdrenoAccelerator.cpp includes
+      # "../AdrenoMetal/OriginalAcceleratorABI.h": the kernel follows the Adreno740 symlink
+      # first and then applies "..", landing in device/drivers/AdrenoMetal, which does not
+      # exist (the header lives in UniXNU/drivers/AdrenoMetal via tree/drivers/AdrenoMetal).
+      # Include the header by name and put the AdrenoMetal driver directory on the search path.
+      - name: fix the symlinked ../AdrenoMetal include of the Adreno740 accelerator
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          src = pathlib.Path('device/drivers/Adreno740/NativeAdrenoAccelerator.cpp')
+          if src.is_file():
+              s = src.read_text()
+              if '#include "../AdrenoMetal/OriginalAcceleratorABI.h"' in s:
+                  src.write_text(s.replace('#include "../AdrenoMetal/OriginalAcceleratorABI.h"', '#include "OriginalAcceleratorABI.h"'))
+                  print('rewrote include:', src)
+          anchor = "'-I', str(ROOT / '.cache/xnu-work/osfmk')]"
+          needle = "'-I', str(ROOT / 'drivers/AdrenoMetal'), '-I', str(ROOT / '.cache/xnu-work/osfmk')]"
+          for sp in ['UniXNU/scripts/build-adreno740-accelerator.py', 'device/scripts/build-adreno740-accelerator.py']:
+              p = pathlib.Path(sp)
+              if p.is_file():
+                  s = p.read_text()
+                  if needle not in s and anchor in s:
+                      p.write_text(s.replace(anchor, needle, 1))
+                      print('added AdrenoMetal include dir:', p)
+          PY
+
       # Pass 1 of build-kernel-min.yml: bootstrap_defconfig links a 4 KiB XNU with none of this
       # tree's archives. Its kernel.macho is the symbol checkpoint scripts/xnu_symbols.py prefers
       # (the target config is LTO: XNU writes ltolink/nonltolink.filelist, not link.filelist).
