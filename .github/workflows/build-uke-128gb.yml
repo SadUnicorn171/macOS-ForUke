@@ -137,13 +137,25 @@ jobs:
                   print('rewrote include:', src)
           anchor = "'-I', str(ROOT / '.cache/xnu-work/osfmk')]"
           needle = "'-I', str(ROOT / 'drivers/AdrenoMetal'), '-I', str(ROOT / '.cache/xnu-work/osfmk')]"
+          # The build-report hash did sha(source.resolve().parent.parent / 'AdrenoMetal/...'), which
+          # resolves the Adreno740 symlink to device/drivers/Adreno740 first and then looks for a
+          # sibling device/drivers/AdrenoMetal that does not exist. Go through the tree path instead.
+          bad_sha = "sha(source.resolve().parent.parent / 'AdrenoMetal/OriginalAcceleratorABI.h')"
+          good_sha = "sha(ROOT / 'drivers/AdrenoMetal/OriginalAcceleratorABI.h')"
           for sp in ['UniXNU/scripts/build-adreno740-accelerator.py', 'device/scripts/build-adreno740-accelerator.py']:
               p = pathlib.Path(sp)
-              if p.is_file():
-                  s = p.read_text()
-                  if needle not in s and anchor in s:
-                      p.write_text(s.replace(anchor, needle, 1))
-                      print('added AdrenoMetal include dir:', p)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              before = s
+              if needle not in s and anchor in s:
+                  s = s.replace(anchor, needle, 1)
+                  print('added AdrenoMetal include dir:', p)
+              if bad_sha in s:
+                  s = s.replace(bad_sha, good_sha)
+                  print('fixed build-report header path:', p)
+              if s != before:
+                  p.write_text(s)
           PY
 
       # Pass 1 of build-kernel-min.yml: bootstrap_defconfig links a 4 KiB XNU with none of this
