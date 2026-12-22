@@ -315,13 +315,52 @@ jobs:
               p.write_text(s)
               print('board.toml: [bootimg] dtb = build/uke/uke.dtb')
           PY
+
+      # docs/BRINGUP-MACOS27-UKE-20261219.md: the first boot has to carry data-reset=1 once so
+      # NativeRamBlock writes the payload's scratch-data.img into the Data window at the end of
+      # UFS; later boots use the plain xnu entry. payload.py turns [payload.install] into a
+      # second boot menu entry whose confirm choice appends confirm_args to the entry's args.
+      - name: add the Data-reset install entry to the payload boot menu
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('board.toml')
+          s = p.read_text()
+          if '[payload.install]' in s:
+              print('board.toml: [payload.install] already present')
+          else:
+              if not s.endswith('\n'):
+                  s += '\n'
+              s += ('\n[payload.install]\n'
+                    'title = "Install macOS 27.3 (reset Data)"\n'
+                    'confirm = "Reset the Data volume and boot macOS?"\n'
+                    'confirm_titles = ["Reset Data and boot (data-reset=1)"]\n'
+                    'confirm_args = ["data-reset=1"]\n')
+              p.write_text(s)
+              print('board.toml: [payload.install] added (data-reset=1)')
+          PY
       - name: package with 80 GiB Data seed
         working-directory: device
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          scripts/package.sh --os macos-27.3-uke --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/inputs/data.dbr"
+          # docs/BRINGUP-MACOS27-UKE-20261219.md section 2 verified boot args, layered on the board defaults:
+          #   -v -uketextconsole : without -uketextconsole the boot resets before graphics takes over (4/4)
+          #   gpu-metal=2        : replaces the board's gpu-metal=1
+          #   bluetooth=0        : replaces the board's bluetooth=1; BluetoothProbe.cpp returns when not enabled,
+          #                        and bluetooth=1 hard-hangs in BluetoothProbe::resources() (5/5)
+          #   native-ufs-mcq=0   : the board does not set it (default 1); UFS 4.0 writes stall with MCQ on
+          # --kernel-arg arguments come first and replace board args of the same name (payload.py:116-120).
+          # Merged line: 978 bytes; the data-reset=1 install choice appends 13 more (991, the cap is 1000).
+          scripts/package.sh --os macos-27.3-uke --uefi ../uefi-uke \
+            --data-ramdisk "$GITHUB_WORKSPACE/inputs/data.dbr" \
+            --kernel-arg=-v \
+            --kernel-arg=-uketextconsole \
+            --kernel-arg=gpu-metal=2 \
+            --kernel-arg=bluetooth=0 \
+            --kernel-arg=native-ufs-mcq=0
 
       - name: vendor_boot from stock vendor_boot_a + payload ramdisk
         run: |
