@@ -158,6 +158,18 @@ jobs:
                   p.write_text(s)
           PY
 
+      # drivers/Ath12kWifi/deps and drivers/QcomIris/deps are gitignored, so a fresh checkout has
+      # no Linux / FreeBSD / supplicant sources to build the ath12k Wi-Fi stack or the Iris VPU
+      # sources. prepare-ath11k.py fails right away on the missing deps/linux, and every other
+      # prepare-*.py run by prepare.sh calls fetch-sources.py --check; the Iris block in
+      # build-macos27-legacy-display.py requires deps/linux/drivers/media/platform/qcom/iris/*.
+      # Fetch both pinned source sets (kernel.org sparse clones + w1.fi tarball) here.
+      - name: fetch pinned ath12k wifi and iris sources (deps/ are gitignored)
+        run: |
+          set -euo pipefail
+          python3 device/drivers/Ath12kWifi/tools/fetch-sources.py
+          python3 device/drivers/QcomIris/tools/fetch-sources.py
+
       # Pass 1 of build-kernel-min.yml: bootstrap_defconfig links a 4 KiB XNU with none of this
       # tree's archives. Its kernel.macho is the symbol checkpoint scripts/xnu_symbols.py prefers
       # (the target config is LTO: XNU writes ltolink/nonltolink.filelist, not link.filelist).
