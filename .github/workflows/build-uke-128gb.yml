@@ -120,15 +120,55 @@ jobs:
             exit 1
           fi
 
-      - name: fetch build inputs (80 GiB Data seed + stock vendor_boot_a)
+      - name: fetch build inputs (stock vendor_boot_a only)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p inputs
-          gh release download uke128-inputs -R "$GITHUB_REPOSITORY" -D inputs --clobber
+          gh release download uke128-inputs -R "$GITHUB_REPOSITORY" -D inputs -p vendor_boot_a.img --clobber
           ls -l inputs
-          shasum -a 256 inputs/data.dbr inputs/vendor_boot_a.img
+          shasum -a 256 inputs/vendor_boot_a.img
+
+      # v3: the old release seed was made without --skip-setup/--user, so first boot
+      # entered Setup Assistant with no local account (docs/BRINGUP-MACOS27-UKE-20261219.md
+      # section 1.6). Build the 80 GiB Data seed in-run with a local administrator and
+      # auto-login; the password comes from the repository secret UNIXNU_SEED_PASSWORD.
+      - name: build fresh 80 GiB Data seed (skip Setup + auto-login)
+        working-directory: UniXNU
+        env:
+          SEED_PASSWORD: ${{ secrets.UNIXNU_SEED_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SEED_PASSWORD:-}" ]; then
+            echo 'Set repository secret UNIXNU_SEED_PASSWORD: initial password for local admin unixnu.' >&2
+            exit 1
+          fi
+          ./unixnu ipsw fetch OS -D ../device | tee /tmp/os-member.txt
+          OS=$(tail -1 /tmp/os-member.txt)
+          case "$OS" in
+            *.aea)
+              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
+              rm -f "$OS"
+              OS="$PLAIN"
+              ;;
+          esac
+          test -f "$OS"
+          echo "OS image: $OS"
+          # Official script carries the macos-26 wait_for_container retry (30 s).
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          mkdir -p build/macos-data-seed
+          sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
+            --gib 80 \
+            --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551 \
+            --skip-setup \
+            --user "unixnu:${SEED_PASSWORD}" \
+            --auto-login
+          ls -lh build/macos-data-seed/data.dbr
+          shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+          rm -f "$OS"
+          df -h
+          echo "UKE_DATA_SEED=$GITHUB_WORKSPACE/UniXNU/build/macos-data-seed/data.dbr" >> "$GITHUB_ENV"
 
       # Newer runner clang rejects warning names the archive recipes pass with -Werror (unknown
       # -Wno-... is an error there). Same shim as build-kernel-min.yml, applied to every recipe that
@@ -340,7 +380,7 @@ jobs:
               p.write_text(s)
               print('board.toml: [payload.install] added (data-reset=1)')
           PY
-      - name: package with 80 GiB Data seed
+      - name: package with fresh 80 GiB Data seed (auto-login)
         working-directory: device
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
@@ -355,7 +395,7 @@ jobs:
           # --kernel-arg arguments come first and replace board args of the same name (payload.py:116-120).
           # Merged line: 978 bytes; the data-reset=1 install choice appends 13 more (991, the cap is 1000).
           scripts/package.sh --os macos-27.3-uke --uefi ../uefi-uke \
-            --data-ramdisk "$GITHUB_WORKSPACE/inputs/data.dbr" \
+            --data-ramdisk "$UKE_DATA_SEED" \
             --kernel-arg=-v \
             --kernel-arg=-uketextconsole \
             --kernel-arg=gpu-metal=2 \
@@ -373,6 +413,16 @@ jobs:
             --ramdisk "$PAYLOAD" \
             -o "$GITHUB_WORKSPACE/out/vendor_boot.img"
           ls -l out
+
+      - name: upload fresh Data seed for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-seed-uke128
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/build/macos-data-seed/data.dbr
+            UniXNU/build/macos-data-seed/data.dbr.sha256
 
       - name: images
         uses: actions/upload-artifact@v4
