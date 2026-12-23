@@ -10,6 +10,8 @@ name: build-uke-userdata-root
 
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types: [uke128-userdata]
 
 permissions:
   contents: write

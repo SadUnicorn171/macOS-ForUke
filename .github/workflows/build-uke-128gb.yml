@@ -12,6 +12,8 @@ name: build-uke-128gb-images
 
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types: [uke128-build]
 
 permissions:
   contents: read
