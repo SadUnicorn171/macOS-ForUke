@@ -1,12 +1,17 @@
 name: probe-runner
-on:
-  workflow_dispatch:
+
+on: workflow_dispatch
+
 jobs:
-  linux:
-    runs-on: ubuntu-latest
+  macos26:
+    runs-on: macos-26
     steps:
-      - run: echo linux-ok
-  mac:
-    runs-on: macos-latest
+      - run: sw_vers; xcodebuild -version; df -h
+  macos15:
+    runs-on: macos-15
     steps:
-      - run: sw_vers
+      - run: sw_vers; xcodebuild -version; df -h
+  macos14:
+    runs-on: macos-14
+    steps:
+      - run: sw_vers; xcodebuild -version; df -h
